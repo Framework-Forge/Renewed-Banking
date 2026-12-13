@@ -110,45 +110,56 @@ pr_lib.onCache('ped', function(newPed)
 	PlayerPed = newPed
 end)
 
-local function nuiHandler(val)
-    isVisible = val
-    SetNuiFocus(val, val)
+local isVisible, opening = false, false
+
+local function closeBankUI()
+    if not isVisible then return end
+    isVisible = false
+    SetNuiFocus(false, false)
+    SendNUIMessage({ action = 'closeBank' })
 end
 
-local function openBankUI(isAtm)
+local function openBankUI(isAtm, view, isActive, onReady)
+    if opening or isVisible then return false end
+    opening = true
+    local ok, accounts = pcall(pr_lib.callback.await, 'renewed-banking:server:initalizeBanking', 6500)
+    opening = false
+    if isActive and not isActive() then return false end
+    if not ok or type(accounts) ~= 'table' or not accounts[1] then
+        return locale('loading_failed')
+    end
+
+    if onReady then onReady(true) end
     SendBankingLocale()
+    isVisible = true
+    SetNuiFocus(true, true)
     SendNUIMessage({
-        action = 'setLoading',
+        action = 'setVisible',
         status = true,
+        accounts = accounts,
+        loading = false,
+        atm = isAtm,
+        initialView = view,
         theme = Config.theme,
         bankName = Config.bankName,
         bankSubtitle = Config.bankSubtitle,
         appearance = Config.appearance
     })
-    nuiHandler(true)
-    pr_lib.callback.trigger('renewed-banking:server:initalizeBanking', function(accounts)
-        if not accounts then
-            nuiHandler(false)
-            pr_lib.notify.Notify({title = locale('bank_name'), description = locale('loading_failed'), type = 'error'})
-            return
-        end
-        SetTimeout(1000, function()
-            SendNUIMessage({
-                action = 'setVisible',
-                status = isVisible,
-                accounts = accounts,
-                loading = false,
-                atm = isAtm,
-                theme = Config.theme,
-                bankName = Config.bankName,
-                bankSubtitle = Config.bankSubtitle,
-                appearance = Config.appearance
-            })
-        end)
-    end)
+    return true
 end
 
+exports('OpenForgeBossAdminPanel', function(_, isActive, finish)
+    if GetInvokingResource() ~= 'forge-boss' then return false end
+    CreateThread(function()
+        local result = openBankUI(false, 'invoice-settings', isActive, finish)
+        if result ~= true then finish(result) end
+    end)
+    return true
+end)
+
 RegisterNetEvent('Renewed-Banking:client:openBankUI', function(data)
+    if opening or isVisible then return end
+    data = type(data) == 'table' and data or {}
     local txt = data.atm and locale('open_atm') or locale('open_bank')
     TaskStartScenarioInPlace(PlayerPed, 'PROP_HUMAN_ATM', 0, true)
     if progressBar({
@@ -166,7 +177,10 @@ RegisterNetEvent('Renewed-Banking:client:openBankUI', function(data)
             mouse = false,
         }
     }) then
-        openBankUI(data.atm)
+        local result = openBankUI(data.atm == true, data.view == 'accounts' and 'accounts' or nil)
+        if type(result) == 'string' then
+            pr_lib.notify.Notify({ title = locale('bank_name'), description = result, type = 'error' })
+        end
         Wait(500)
         ClearPedTasksImmediately(PlayerPed)
     else
@@ -176,11 +190,11 @@ RegisterNetEvent('Renewed-Banking:client:openBankUI', function(data)
 end)
 
 RegisterNUICallback('closeInterface', function(_, cb)
-    nuiHandler(false)
+    closeBankUI()
     cb('ok')
 end)
 
-RegisterCommand('closeBankUI', function() nuiHandler(false) end, false)
+RegisterCommand('closeBankUI', closeBankUI, false)
 
 local bankActions = {'deposit', 'withdraw', 'transfer'}
 CreateThread(function ()
@@ -214,6 +228,26 @@ CreateThread(function ()
         end
         cb(result)
     end)
+    local accountActions = {
+        createBankAccount = function(data)
+            return pr_lib.callback.await('Renewed-Banking:server:createNewAccount', 10000, data.name)
+        end,
+        renameBankAccount = function(data)
+            return pr_lib.callback.await('Renewed-Banking:server:changeAccountName', 10000, data.account, data.name)
+        end,
+        deleteBankAccount = function(data)
+            return pr_lib.callback.await('Renewed-Banking:server:deleteAccount', 10000, data)
+        end,
+    }
+    for name, action in pairs(accountActions) do
+        RegisterNUICallback(name, function(data, cb)
+            if not isVisible or type(data) ~= 'table' then return cb({ success = false }) end
+            local ok, success = pcall(action, data)
+            if not ok or success ~= true then return cb({ success = false }) end
+            local refreshed, accounts = pcall(pr_lib.callback.await, 'renewed-banking:server:initalizeBanking', 6500)
+            cb({ success = true, accounts = refreshed and accounts or nil })
+        end)
+    end
     local memberCallbacks = {'getAccountMembers', 'addAccountDependent', 'updateAccountDependent', 'removeAccountDependent'}
     for i = 1, #memberCallbacks do
         local callbackName = memberCallbacks[i]
@@ -332,9 +366,4 @@ AddEventHandler('onResourceStop', function(resource)
     DeletePeds()
 end)
 
-RegisterNetEvent('Renewed-Banking:client:viewAccountsMenu', function()
-    local accounts = pr_lib.callback.await('Renewed-Banking:server:getPlayerAccounts', 10000)
-    if accounts then
-        TriggerEvent('Renewed-Banking:client:accountsMenu', accounts)
-    end
-end)
+

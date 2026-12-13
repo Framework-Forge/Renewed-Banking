@@ -1,4 +1,9 @@
 {
+    "account_id_invalid": "Use up to 50 letters, numbers, hyphens or underscores.",
+    "account_update_failed": "Could not update the account.",
+    "account_update_success": "Account updated.",
+    "account_delete_empty": "Only accounts with a zero balance can be closed.",
+    "account_delete_confirm": "Close this account and remove its members?",
     "weeks": "%s weeks ago",
     "aweek": "A week ago",
     "days": "%s days ago",

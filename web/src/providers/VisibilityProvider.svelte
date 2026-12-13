@@ -22,20 +22,28 @@
   } from '../store/stores';
   import { useNuiEvent } from '../utils/useNuiEvent';
   let isVisible: boolean;
+  let panelRevision = 0;
 
   visibility.subscribe(visible => {
     isVisible = visible;
   });
 
   useNuiEvent<any>('setVisible', data => {
+    const primary = data.accounts?.[0];
+    if (!primary || data.status !== true) return;
+    const revision = ++panelRevision;
     accounts.set(data.accounts);
-    activeAccount.update(() => data.accounts[0].id)
-    currentView.set('transactions');
-    fetchNui<any>('getInvoices', {accountId:data.accounts[0].id}).then(data => {
+    activeAccount.set(primary.id);
+    currentView.set(data.initialView === 'accounts' ? 'accounts' : 'transactions');
+    invoiceAdmin.set({canManage:false, settings:{}});
+    const openSettings = data.initialView === 'invoice-settings';
+    fetchNui<any>('getInvoices', {accountId:primary.id}).then(data => {
+      if (!isVisible || revision !== panelRevision) return;
       invoices.set(Array.isArray(data) ? data : (data && data.entries) || []);
       invoiceAdmin.set({canManage:!!(data && data.canManage),settings:(data && data.settings)||{}});
       if (data && data.settings) applyAppearance(data.settings);
-    });
+      if (openSettings && data?.canManage && isVisible) currentView.set('invoice-settings');
+    }).catch(() => {});
     visibility.set(data.status);
     loading.set(data.loading);
     atm.set(data.atm);
@@ -44,6 +52,8 @@
     if (data.bankSubtitle) bankSubtitle.set(data.bankSubtitle);
     if (data.appearance) applyAppearance({...data.appearance, bankName:data.bankName, bankSubtitle:data.bankSubtitle});
   })
+
+  useNuiEvent('closeBank', () => { panelRevision++; visibility.set(false); loading.set(false); });
 
   useNuiEvent<any>('setLoading', data => {
     loading.set(data.status);

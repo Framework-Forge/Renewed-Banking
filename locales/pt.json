@@ -1,4 +1,9 @@
 {
+    "account_id_invalid": "Use até 50 letras, números, hífens ou underscores.",
+    "account_update_failed": "Não foi possível atualizar a conta.",
+    "account_update_success": "Conta atualizada.",
+    "account_delete_empty": "Somente contas com saldo zerado podem ser excluídas.",
+    "account_delete_confirm": "Excluir esta conta e remover os membros?",
     "weeks": "%s semanas atrás",
     "aweek": "Há uma semana",
     "days": "%s dias atrás",

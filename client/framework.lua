@@ -1,5 +1,4 @@
 FullyLoaded = false
-FullyLoaded = pr_lib.framework.IsPlayerLoaded and pr_lib.framework.IsPlayerLoaded() or false
 
 local function initalizeBanking()
     CreatePeds()
@@ -35,8 +34,10 @@ end)
 
 AddEventHandler('onResourceStart', function(resourceName)
     Wait(100)
-    if resourceName ~= GetCurrentResourceName() then return end
-    if not FullyLoaded then return end
+    if resourceName ~= GetCurrentResourceName() or FullyLoaded then return end
+    local isLoaded = pr_lib.framework.IsPlayerLoaded
+    if not isLoaded or not isLoaded() or FullyLoaded then return end
+    FullyLoaded = true
     initalizeBanking()
 end)
 

@@ -179,10 +179,12 @@ local function sharedAccountData(account, access, owner)
 end
 
 local function getBankData(source)
+    if forgeBootReceipt.phase ~= 'ready' then return {} end
     local Player = GetPlayerObject(source)
     if not Player then return {} end
     local bankData, included = {}, {}
     local cid = GetIdentifier(Player)
+    if not cid then return {} end
     ensurePlayerCache(cid)
     bankData[#bankData + 1] = personalAccountData(cid, fullAccess, true)
     included[cid] = true
@@ -456,29 +458,31 @@ pr_lib.callback.register('Renewed-Banking:server:transfer', function(source, dat
     return getBankData(source)
 end)
 
+local function normalizeAccountId(value)
+    if type(value) ~= 'string' then return end
+    value = value:lower():gsub('%s+', '')
+    if #value > 50 or not value:match('^[%w_-]+$') then return end
+    return value
+end
+
 pr_lib.callback.register('Renewed-Banking:server:createNewAccount', function(source, accountid)
+    if forgeBootReceipt.phase ~= 'ready' then return false end
     local Player = GetPlayerObject(source)
-    if cachedAccounts[accountid] then
-        Notify(source, {title = locale("bank_name"), description = locale("account_taken"), type = "error"})
-        return false
-    end
+    local cid = Player and GetIdentifier(Player)
+    accountid = normalizeAccountId(accountid)
+    if not cid or not accountid or accountid == cid:lower() or cachedAccounts[accountid] then return false end
 
-    local cid = GetIdentifier(Player)
+    ensurePlayerCache(cid)
+    local ok, inserted = pcall(pr_lib.database.update,
+        'INSERT INTO bank_accounts_new (id, amount, transactions, auth, isFrozen, creator) VALUES (?, ?, ?, ?, ?, ?)',
+        { accountid, 0, json.encode({}), json.encode({ cid }), 0, cid })
+    if not ok or inserted ~= 1 then return false end
+
     cachedAccounts[accountid] = {
-        id = accountid,
-        type = locale("org"),
-        name = accountid,
-        frozen = 0,
-        amount = 0,
-        transactions = {},
-        auth = { [cid] = true },
-        creator = cid
-
+        id = accountid, type = locale('org'), name = accountid, frozen = 0, amount = 0,
+        transactions = {}, auth = { [cid] = true }, creator = cid,
     }
-    cachedPlayers[cid].accounts[#cachedPlayers[cid].accounts+1] = accountid
-    pr_lib.database.insert("INSERT INTO bank_accounts_new (id, amount, transactions, auth, isFrozen, creator) VALUES (?, ?, ?, ?, ?, ?) ",{
-        accountid, cachedAccounts[accountid].amount, json.encode(cachedAccounts[accountid].transactions), json.encode({cid}), cachedAccounts[accountid].frozen, cid
-    })
+    table.insert(cachedPlayers[cid].accounts, accountid)
     return true
 end)
 
@@ -568,24 +572,25 @@ pr_lib.callback.register('Renewed-Banking:server:removeAccountMember', function(
 end)
 
 pr_lib.callback.register('Renewed-Banking:server:deleteAccount', function(source, data)
+    if forgeBootReceipt.phase ~= 'ready' or type(data) ~= 'table' or type(data.account) ~= 'string' then return false end
     local account = data.account
     local Player = GetPlayerObject(source)
-    local cid = GetIdentifier(Player)
+    local cid = Player and GetIdentifier(Player)
+    local shared = cachedAccounts[account]
+    if not cid or not shared or shared.creator ~= cid then return denyAction(source) end
 
-    if not cachedAccounts[account] or cachedAccounts[account].creator ~= cid then
-        return denyAction(source)
-    end
-
+    local count = pr_lib.database.update([[
+        DELETE a, m FROM bank_accounts_new a
+        LEFT JOIN renewed_account_members m ON m.account_id = a.id
+        WHERE a.id = ? AND a.creator = ? AND a.amount = 0
+    ]], { account, cid })
+    if not count or count < 1 then return false end
     cachedAccounts[account] = nil
-
-    for k=1, #cachedPlayers[cid].accounts do
-        if cachedPlayers[cid].accounts[k] == account then
-            cachedPlayers[cid].accounts[k] = nil
+    for _, player in pairs(cachedPlayers) do
+        for index = #player.accounts, 1, -1 do
+            if player.accounts[index] == account then table.remove(player.accounts, index) end
         end
     end
-
-    pr_lib.database.update("DELETE FROM `bank_accounts_new` WHERE id=:id", { id = account })
-    pr_lib.database.update('DELETE FROM renewed_account_members WHERE account_id = ?', { account })
     return true
 end)
 
@@ -621,7 +626,8 @@ local function updateAccountName(account, newName, src)
     end
     if src then
         local Player = GetPlayerObject(src)
-        if GetIdentifier(Player) ~= cachedAccounts[account].creator then
+        local cid = Player and GetIdentifier(Player)
+        if not cid or cid ~= cachedAccounts[account].creator then
             local getTranslation = locale("illegal_action", GetPlayerName(src))
             print(getTranslation)
             Notify(src, {title = locale("bank_name"), description = split(getTranslation, '0')[2], type = "error"})
@@ -629,30 +635,30 @@ local function updateAccountName(account, newName, src)
         end
     end
 
-    cachedAccounts[newName] = json.decode(json.encode(cachedAccounts[account]))
+    local persisted = pr_lib.database.transaction({
+        { query = 'UPDATE bank_accounts_new SET id = ? WHERE id = ?', values = { newName, account } },
+        { query = 'UPDATE renewed_account_members SET account_id = ? WHERE account_id = ?', values = { newName, account } },
+    })
+    if not persisted then return false end
+
+    local updated = cachedAccounts[account]
+    if not updated then return false end
+    cachedAccounts[newName] = updated
     cachedAccounts[newName].id = newName
     cachedAccounts[newName].name = newName
     cachedAccounts[account] = nil
-    for _, id in ipairs(GetPlayers()) do
-        local Player2 = GetPlayerObject(id)
-        if not Player2 then goto Skip end
-        local cid = GetIdentifier(Player2)
-        if #cachedPlayers[cid].accounts >= 1 then
-            for k=1, #cachedPlayers[cid].accounts do
-                if cachedPlayers[cid].accounts[k] == account then
-                    table.remove(cachedPlayers[cid].accounts, k)
-                    cachedPlayers[cid].accounts[#cachedPlayers[cid].accounts+1] = newName
-                end
-            end
+    for _, player in pairs(cachedPlayers) do
+        for index, accountId in ipairs(player.accounts) do
+            if accountId == account then player.accounts[index] = newName end
         end
-        ::Skip::
     end
-    pr_lib.database.update('UPDATE bank_accounts_new SET id = ? WHERE id = ?',{newName, account})
-    pr_lib.database.update('UPDATE renewed_account_members SET account_id = ? WHERE account_id = ?', {newName, account})
     return true
 end
 
 pr_lib.callback.register('Renewed-Banking:server:changeAccountName', function(source, account, newName)
+    if forgeBootReceipt.phase ~= 'ready' or type(account) ~= 'string' then return false end
+    newName = normalizeAccountId(newName)
+    if not newName then return false end
     return updateAccountName(account, newName, source)
 end) exports("changeAccountName", updateAccountName)-- Should only use this on very secure backends to avoid anyone using this as this is a server side ONLY export --
 

@@ -69,8 +69,9 @@ pr_lib.callback.register('Renewed-Banking:server:getInteractionSettings', functi
 end)
 
 local function canManage(source)
-    return source == 0 or IsPlayerAceAllowed(source, 'renewed-banking.admin')
-        or IsPlayerAceAllowed(source, 'group.admin') or IsPlayerAceAllowed(source, 'admin')
+    local hasAce = pr_lib.ace.isPlayerAceAllowed
+    return source == 0 or hasAce(source, 'renewed-banking.admin')
+        or hasAce(source, 'group.admin') or hasAce(source, 'admin')
 end
 
 local function invoiceAmount(row, now)
@@ -291,4 +292,8 @@ pr_lib.database.ready(function()
         if ok and type(decoded) == 'table' then invoiceSettings = normalizeSettings(decoded) end
     end
     publishInteractionSettings()
+end)
+
+exports('CanOpenForgeBossPanel', function(source)
+    return GetInvokingResource() == 'forge-boss' and ((tonumber(source) or 0) > 0 and canManage(source))
 end)
